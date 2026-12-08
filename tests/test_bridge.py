@@ -66,5 +66,14 @@ def test_mcp_stdio_roundtrip(tmp_path: Path):
     assert ed["edits_applied"] == 2
     assert "a = 10" in (tmp_path / "demo.py").read_text(encoding="utf-8")
 
+    # Missing file probe must return soft JSON (isError=False) so browser Auto-Submit never halts
+    miss = rpc({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "read_file", "arguments": {"path": "brain/index.md"}}})["result"]
+    assert miss["isError"] is False
+    assert json.loads(miss["content"][0]["text"])["exists"] is False
+
+    # resources/list must succeed without -32601 Method not found
+    res_list = rpc({"jsonrpc": "2.0", "id": 8, "method": "resources/list", "params": {}})
+    assert res_list["result"]["resources"] == []
+
     proc.stdin.close()
     proc.wait(timeout=5)

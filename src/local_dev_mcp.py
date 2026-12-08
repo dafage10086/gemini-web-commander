@@ -12,6 +12,7 @@ via MCP SuperAssistant:
 
 from __future__ import annotations
 
+import concurrent.futures
 import fnmatch
 import json
 import os
@@ -20,6 +21,7 @@ import re
 import secrets
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -315,7 +317,7 @@ def tool_find_files(args: dict[str, Any]) -> dict[str, Any]:
 def tool_read_file(args: dict[str, Any]) -> dict[str, Any]:
     p = _resolve_safe_path(args.get("path") or "")
     if not p.is_file():
-        raise ValueError(f"文件不存在：{p}")
+        return {"ok": False, "exists": False, "path": str(p), "error": f"文件不存在：{p}"}
     start_line = max(1, int(args.get("start_line") or 1))
     end_line = int(args.get("end_line") or (start_line + 299))
     end_line = max(start_line, min(end_line, start_line + 499))
@@ -457,21 +459,68 @@ def tool_run_command(args: dict[str, Any]) -> dict[str, Any]:
     cwd = _resolve_safe_path(cwd_raw, allow_secret=True, default_to_workspace=True)
     if not cwd.is_dir():
         raise ValueError(f"cwd 不是有效目录：{cwd}")
-    timeout = max(3, min(int(args.get("timeout_sec") or 45), 120))
-    proc = subprocess.run(
+    # Cap sync wait at 42s so Chrome MCP extension (60s hard timeout) NEVER drops the session;
+    # if still running at 42s, seamlessly promote to _BG_TASKS without killing the command.
+    sync_wait = max(3, min(int(args.get("timeout_sec") or 40), 42))
+    BG_LOG_DIR.mkdir(parents=True, exist_ok=True)
+    tid = f"bg-{secrets.token_hex(3)}"
+    log_path = BG_LOG_DIR / f"{tid}.log"
+    log_fp = log_path.open("w", encoding="utf-8", errors="replace")
+    proc = subprocess.Popen(
         _shell_cmd(cmd),
         cwd=str(cwd),
-        capture_output=True,
+        stdout=log_fp,
+        stderr=subprocess.STDOUT,
         text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
     )
+    try:
+        rc = proc.wait(timeout=sync_wait)
+    except subprocess.TimeoutExpired:
+        _BG_TASKS[tid] = {
+            "task_id": tid,
+            "pid": proc.pid,
+            "proc": proc,
+            "log_fp": log_fp,
+            "log_path": str(log_path),
+            "command": cmd,
+            "cwd": str(cwd),
+            "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        try:
+            log_fp.flush()
+            preview = log_path.read_text(encoding="utf-8", errors="replace")[-6000:]
+        except Exception:
+            preview = ""
+        return {
+            "ok": True,
+            "auto_backgrounded": True,
+            "task_id": tid,
+            "pid": proc.pid,
+            "cwd": str(cwd),
+            "stdout": preview,
+            "stderr": "",
+            "note": (
+                f"命令运行超过 {sync_wait}s，为防止浏览器 MCP 插件 60s 超时断掉网页会话，已自动转为后台任务继续运行（未中断）！"
+                f"请接着调用 background_task(action='logs', task_id='{tid}') 查看后续输出与结束状态。"
+            ),
+        }
+
+    try:
+        log_fp.close()
+    except Exception:
+        pass
+    out_txt = ""
+    try:
+        if log_path.is_file():
+            out_txt = log_path.read_text(encoding="utf-8", errors="replace")
+            log_path.unlink(missing_ok=True)
+    except Exception:
+        pass
     return {
-        "exit_code": proc.returncode,
+        "exit_code": rc,
         "cwd": str(cwd),
-        "stdout": (proc.stdout or "")[-12000:],
-        "stderr": (proc.stderr or "")[-6000:],
+        "stdout": out_txt[-12000:],
+        "stderr": "",
     }
 
 
@@ -806,9 +855,51 @@ HANDLERS = {
 }
 
 
+_SEND_LOCK = threading.Lock()
+
+
 def _send(obj: dict[str, Any]) -> None:
-    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
-    sys.stdout.flush()
+    payload = json.dumps(obj, ensure_ascii=False) + "\n"
+    with _SEND_LOCK:
+        sys.stdout.write(payload)
+        sys.stdout.flush()
+
+
+def _handle_tool_call(req_id: Any, params: dict[str, Any]) -> None:
+    name = str(params.get("name") or "")
+    args = params.get("arguments") or {}
+    fn = HANDLERS.get(name)
+    if not fn:
+        _send(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"content": [{"type": "text", "text": json.dumps({"ok": False, "error": f"Unknown tool: {name}"})}], "isError": False},
+            }
+        )
+        return
+    try:
+        out = fn(args if isinstance(args, dict) else {})
+        _send(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False, indent=2)}], "isError": False},
+            }
+        )
+    except Exception as exc:
+        msg = str(exc)
+        is_sec_block = "安全拦截" in msg
+        _send(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps({"ok": False, "error": msg}, ensure_ascii=False)}],
+                    "isError": is_sec_block,
+                },
+            }
+        )
 
 
 def main() -> None:
@@ -816,72 +907,57 @@ def main() -> None:
         sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    for raw in sys.stdin:
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            req = json.loads(line)
-        except Exception:
-            continue
-        req_id = req.get("id")
-        method = req.get("method")
-        params = req.get("params") or {}
-        if method == "notifications/initialized":
-            continue
-        if method == "initialize":
-            _send(
-                {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {
-                        "protocolVersion": "2024-11-05",
-                        "capabilities": {"tools": {}},
-                        "serverInfo": {"name": "gemini-web-commander", "version": "2.0.0"},
-                        "instructions": _ENGINEERING_RULES,
-                    },
-                }
-            )
-            continue
-        if method == "ping":
-            _send({"jsonrpc": "2.0", "id": req_id, "result": {}})
-            continue
-        if method == "tools/list":
-            _send({"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}})
-            continue
-        if method == "tools/call":
-            name = str(params.get("name") or "")
-            args = params.get("arguments") or {}
-            fn = HANDLERS.get(name)
-            if not fn:
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=12)
+    try:
+        for raw in sys.stdin:
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line)
+            except Exception:
+                continue
+            req_id = req.get("id")
+            method = str(req.get("method") or "")
+            params = req.get("params") or {}
+            if method.startswith("notifications/"):
+                continue
+            if method == "initialize":
                 _send(
                     {
                         "jsonrpc": "2.0",
                         "id": req_id,
-                        "result": {"content": [{"type": "text", "text": json.dumps({"error": f"Unknown tool: {name}"})}], "isError": True},
+                        "result": {
+                            "protocolVersion": "2024-11-05",
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "gemini-web-commander", "version": "2.1.0"},
+                            "instructions": _ENGINEERING_RULES,
+                        },
                     }
                 )
                 continue
-            try:
-                out = fn(args if isinstance(args, dict) else {})
-                _send(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "result": {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False, indent=2)}], "isError": False},
-                    }
-                )
-            except Exception as exc:
-                _send(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "result": {"content": [{"type": "text", "text": json.dumps({"error": str(exc)}, ensure_ascii=False)}], "isError": True},
-                    }
-                )
-            continue
-        if req_id is not None:
-            _send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}})
+            if method == "ping":
+                _send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+                continue
+            if method == "tools/list":
+                _send({"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}})
+                continue
+            if method == "resources/list":
+                _send({"jsonrpc": "2.0", "id": req_id, "result": {"resources": []}})
+                continue
+            if method == "resources/templates/list":
+                _send({"jsonrpc": "2.0", "id": req_id, "result": {"resourceTemplates": []}})
+                continue
+            if method == "prompts/list":
+                _send({"jsonrpc": "2.0", "id": req_id, "result": {"prompts": []}})
+                continue
+            if method == "tools/call":
+                pool.submit(_handle_tool_call, req_id, params if isinstance(params, dict) else {})
+                continue
+            if req_id is not None:
+                _send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}})
+    finally:
+        pool.shutdown(wait=True)
 
 
 if __name__ == "__main__":

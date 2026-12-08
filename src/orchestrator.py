@@ -524,7 +524,7 @@ def _run_single_subagent(
         reason_note = "已达单子Agent时间上限" if timed_out else "已达工具步数上限"
         messages.append({"role": "user", "content": f"{reason_note}，请立刻基于已有证据给出最终简洁中文结论。"})
         try:
-            resp = _chat_completion(base_url, api_key, used_model, messages, [], timeout=15.0)
+            resp = _chat_completion(base_url, api_key, used_model, messages, [], timeout=8.0)
             final_text = str(((resp.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
         except Exception:
             final_text = f"({reason_note}，已完成 {tool_calls_used} 次工具调用)"
@@ -562,7 +562,8 @@ def run_orchestrate_agents(
     _check_disjoint_whitelists(tasks, workspace)
     base_url, api_key, reader_models, writer_models = _load_subagent_llm_cfg()
     shared_context = str(args.get("shared_context") or "").strip()[:3000]
-    deadline_sec = max(15.0, min(float(args.get("timeout_sec") or 75.0), 110.0))
+    # Keep total wall time < 55s so Chrome MCP extension (60s hard timeout) never drops the call
+    deadline_sec = max(12.0, min(float(args.get("timeout_sec") or 44.0), 46.0))
 
     brain_snippet = ""
     brain_idx = workspace / "brain" / "index.md"
