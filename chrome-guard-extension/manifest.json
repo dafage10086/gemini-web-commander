@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Gemini MCP KeepAlive & Block Guard (保活与防漏捕补丁)",
+  "version": "1.0.0",
+  "description": "让 Gemini 网页版 24 小时后台永不休眠冻住定时器，并自动修复触发内置记忆检索卡片/思考卡片时 MCP SuperAssistant 漏捕工具代码块的 Bug。",
+  "permissions": ["tabs"],
+  "host_permissions": ["*://gemini.google.com/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://gemini.google.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

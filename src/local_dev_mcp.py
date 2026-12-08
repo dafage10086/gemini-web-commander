@@ -67,7 +67,8 @@ _DANGEROUS_CMD_RE = re.compile(
 _SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".pytest_cache"}
 
 _ENGINEERING_RULES = (
-    "【本地开发家规】1.开工先调用 get_workspace（未选目录时调 pick_workspace_folder 或 set_workspace），若存在 brain/index.md 必先读；"
+    "【工具调用防漏捕铁律】严禁触发网页内置个人记忆(Saved Info)检索卡片；凡需调用本地 MCP 工具时，必须在回复末尾单独另起一行输出标准 ```jsonl 代码块（首行 ```jsonl，末行 ```，严禁写进普通段落），确保浏览器插件 100% 捕获。"
+    "【本地开发家规】1.开工先调用 get_workspace（未选目录时调 pick_workspace_folder 或 set_workspace），若存在 brain/index.md 架构文档必先读；"
     "2.连续推进不中断，读源码/改代码/跑验证一气呵成；"
     "3.同文件多处改动用 edit_file(edits=[...]) 原子批量替换，同故障连续3次未根治立刻停手查根因；"
     "4.改完必跑定向测试或语法校验（pytest / node --check），前端严禁裸拼 innerHTML，改错用 git_ops(restore_file) 回滚；"
@@ -671,7 +672,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_workspace",
-        "description": "查看当前锁定的工作目录、是否存在 brain/index.md 记忆库并获取项目工程家规（开工必先调用）。",
+        "description": "查看当前锁定的工作目录、是否存在 brain/index.md 架构规范文档并获取工程家规（开工必先调用；调用工具请严格使用独立 ```jsonl 代码块，勿触发网页内置记忆卡片）。",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {

@@ -54,6 +54,7 @@ flowchart LR
 2. 打开 `https://gemini.google.com/`，点开右侧 **MCP SuperAssistant** 侧边栏，确认地址为 **`http://127.0.0.1:3006/sse`** 显示绿灯 **`Connected`**（建议只勾选 `local-dev · 15/15`）；
 3. 点输入框里的 **`MCP`** 按钮 → 打开 `Auto Insert / Auto Submit / Auto Execute` → 点 **`Insert`** 注入工具说明，直接说：
    > *“调用 `pick_workspace_folder` 弹个文件夹选择框让我选项目目录，然后帮我读目录结构开始干活。”*
+4. **（推荐）加载附赠防休眠与防漏捕护航扩展**：在 `chrome://extensions/` 打开右上角「开发者模式」→ 点「加载已解压的扩展程序」选中本仓库的 **`chrome-guard-extension`** 目录，即可让 `gemini.google.com` 切后台 24 小时永不休眠冻住定时器，并自动补捕 Gemini 弹出内置记忆卡片/思考卡片时漏掉的工具代码块！
 
 ### 第 3 步（可选）：开启外置多 Agent 并行编排
 复制 `subagent_llm.example.json` 为 `subagent_llm.json`，填入任意 OpenAI 兼容接口（DeepSeek / 硅基流动 / OpenRouter / 本地 Ollama `http://127.0.0.1:11434/v1`）的 `base_url` 与 `api_key`，即可在 Gemini 网页版里直接说：
