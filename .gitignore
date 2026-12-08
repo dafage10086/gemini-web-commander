@@ -1,0 +1,15 @@
+# Local runtime state & secrets (never commit)
+workspace.json
+mcp_config.json
+subagent_llm.json
+.env
+*.log
+orch_backups/
+bg_logs/
+
+# Dependencies & caches
+node_modules/
+__pycache__/
+*.pyc
+.pytest_cache/
+package-lock.json

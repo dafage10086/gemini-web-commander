@@ -1,0 +1,11 @@
+{
+  "base_url": "https://api.deepseek.com/v1",
+  "api_key": "YOUR_OPENAI_COMPATIBLE_API_KEY",
+  "reader_models": [
+    "deepseek-chat"
+  ],
+  "writer_models": [
+    "deepseek-chat"
+  ],
+  "notes": "支持任意 OpenAI 兼容接口：DeepSeek / 硅基流动(SiliconFlow) / OpenRouter / 本地 Ollama(http://127.0.0.1:11434/v1) / 各类中转站。复制本文件为 subagent_llm.json 并填入 api_key 即可启用多 Agent 并发编排。"
+}
