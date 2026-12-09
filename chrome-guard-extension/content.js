@@ -137,6 +137,30 @@
   const stableSnapshots = new WeakMap();
 
   function scanAndRescueMissedBlocks() {
+    // Case 0: Auto-retry ONCE if a tool block hit a transient "Connection lost" / "server unavailable"
+    // (e.g. MV3 service worker wake-up or local bridge hot-restart -> 0% of tool ran on server, safe to retry once after 2.8s)
+    const errCards = Array.from(document.querySelectorAll(".function-block.exec-error"));
+    for (const card of errCards) {
+      if (card.getAttribute("data-mcp-conn-retried") === "1") continue;
+      const errTxt = (card.textContent || "");
+      if (
+        errTxt.includes("Connection lost") ||
+        errTxt.includes("MCP server is unavailable") ||
+        errTxt.includes("Not connected")
+      ) {
+        const execBtn = card.querySelector(".execute-button");
+        if (execBtn) {
+          card.setAttribute("data-mcp-conn-retried", "1");
+          setTimeout(() => {
+            if (card.classList.contains("exec-error")) {
+              execBtn.click();
+              flashBadge("检测到瞬时断连，已自动重连并补跑工具");
+            }
+          }, 2800);
+        }
+      }
+    }
+
     if (isGeminiGenerating()) return;
 
     // Case A: A <pre> block has complete function_call_start..function_call_end,
