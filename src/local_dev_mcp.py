@@ -70,7 +70,7 @@ _ENGINEERING_RULES = (
     "【工具调用防漏捕铁律】严禁触发网页内置个人记忆(Saved Info)检索卡片；凡需调用本地 MCP 工具时，必须在回复末尾单独另起一行输出标准 ```jsonl 代码块（首行 ```jsonl，末行 ```，严禁写进普通段落），确保浏览器插件 100% 捕获。"
     "【本地开发家规】1.开工先调用 get_workspace（未选目录时调 pick_workspace_folder 或 set_workspace），若存在 brain/index.md 架构文档必先读；"
     "2.连续推进不中断，读源码/改代码/跑验证一气呵成；"
-    "3.同文件多处改动用 edit_file(edits=[...]) 原子批量替换，同故障连续3次未根治立刻停手查根因；"
+    "3.修改已有文件一律用 edit_file（多处改动用 edits=[...] 原子批量替换），严禁对大文件整篇 write_file；若新建超 250 行的大文件，先 write_file(overwrite=true) 写首段，再用 write_file(append=true) 分段追加，防止网页单次输出超长截断；"
     "4.改完必跑定向测试或语法校验（pytest / node --check），前端严禁裸拼 innerHTML，改错用 git_ops(restore_file) 回滚；"
     "5.当用户说「多agent/并行/分工」时调用 orchestrate_agents 并发派生 2~5 个子Agent（写代码必须划定无交集 write_whitelist），你作为总指挥汇总审阅并跑最终验收。"
 )
@@ -235,6 +235,7 @@ def tool_pick_workspace_folder(args: dict[str, Any]) -> dict[str, Any]:
     )
     proc = subprocess.run(
         [sys.executable, "-c", picker_code],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -423,12 +424,24 @@ def tool_edit_file(args: dict[str, Any]) -> dict[str, Any]:
 def tool_write_file(args: dict[str, Any]) -> dict[str, Any]:
     p = _resolve_safe_path(args.get("path") or "")
     content = str(args.get("content") or "")
+    append = bool(args.get("append", False))
     overwrite = bool(args.get("overwrite", False))
+    if append:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with p.open("a", encoding="utf-8") as fp:
+            fp.write(content)
+        return {
+            "ok": True,
+            "mode": "append",
+            "path": str(p),
+            "appended_bytes": len(content.encode("utf-8")),
+            "total_bytes": p.stat().st_size,
+        }
     if p.exists() and not overwrite:
-        raise ValueError("文件已存在，如需覆盖请传 overwrite=true（局部修改请优先用 edit_file）")
+        raise ValueError("文件已存在，如需覆盖请传 overwrite=true（局部修改请优先用 edit_file，分段续写请传 append=true）")
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content, encoding="utf-8")
-    return {"ok": True, "path": str(p), "bytes": len(content.encode("utf-8"))}
+    return {"ok": True, "mode": "write", "path": str(p), "bytes": len(content.encode("utf-8"))}
 
 
 def tool_delete_file(args: dict[str, Any]) -> dict[str, Any]:
@@ -470,6 +483,7 @@ def tool_run_command(args: dict[str, Any]) -> dict[str, Any]:
     proc = subprocess.Popen(
         _shell_cmd(cmd),
         cwd=str(cwd),
+        stdin=subprocess.DEVNULL,
         stdout=log_fp,
         stderr=subprocess.STDOUT,
         text=True,
@@ -627,7 +641,16 @@ def tool_git_ops(args: dict[str, Any]) -> dict[str, Any]:
     else:
         raise ValueError("action 仅支持 status / diff / log / restore_file")
 
-    proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
+    proc = subprocess.run(
+        cmd,
+        cwd=str(cwd),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=20,
+    )
     return {
         "exit_code": proc.returncode,
         "cwd": str(cwd),
@@ -748,13 +771,14 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "write_file",
-        "description": "在当前工作目录或白名单路径中创建新文件或覆盖已有文件。",
+        "description": "创建新文件、覆盖文件或分段追加写入（注意：修改已有文件请优先用 edit_file；若新建超过 250 行的大文件，请先 overwrite=true 写首段，再用 append=true 分段追加，避免网页单次输出超长截断）。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "相对或绝对文件路径"},
-                "content": {"type": "string", "description": "完整文件内容"},
-                "overwrite": {"type": "boolean", "description": "文件已存在时是否允许覆盖，默认 false"},
+                "content": {"type": "string", "description": "本次写入或追加的文本内容"},
+                "overwrite": {"type": "boolean", "description": "文件已存在时是否允许整文件覆盖，默认 false"},
+                "append": {"type": "boolean", "description": "是否追加到文件末尾（用于大文件分段续写），默认 false"},
             },
             "required": ["path", "content"],
         },
@@ -910,7 +934,10 @@ def main() -> None:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=12)
     try:
-        for raw in sys.stdin:
+        while True:
+            raw = sys.stdin.readline()
+            if not raw:
+                break
             line = raw.strip()
             if not line:
                 continue

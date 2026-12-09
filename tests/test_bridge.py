@@ -75,5 +75,17 @@ def test_mcp_stdio_roundtrip(tmp_path: Path):
     res_list = rpc({"jsonrpc": "2.0", "id": 8, "method": "resources/list", "params": {}})
     assert res_list["result"]["resources"] == []
 
+    # Large write_file (30KB) + append=True chunked write while background_task runs (proves stdin=DEVNULL pipe isolation)
+    big_chunk_1 = "# header\n" + ("x = '1234567890'\n" * 1800)
+    w1 = json.loads(
+        rpc({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "write_file", "arguments": {"path": "large.py", "content": big_chunk_1, "overwrite": True}}})["result"]["content"][0]["text"]
+    )
+    assert w1["ok"] is True and w1["mode"] == "write"
+    w2 = json.loads(
+        rpc({"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "write_file", "arguments": {"path": "large.py", "content": "y = 99\n", "append": True}}})["result"]["content"][0]["text"]
+    )
+    assert w2["ok"] is True and w2["mode"] == "append"
+    assert (tmp_path / "large.py").read_text(encoding="utf-8").endswith("y = 99\n")
+
     proc.stdin.close()
     proc.wait(timeout=5)

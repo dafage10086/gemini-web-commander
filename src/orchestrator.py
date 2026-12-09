@@ -199,6 +199,7 @@ def check_file_syntax(file_path: Path) -> dict[str, Any]:
                 return {"checked": False, "ok": True}
             proc = subprocess.run(
                 [node_bin, "--check", str(file_path)],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
